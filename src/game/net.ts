@@ -1,13 +1,15 @@
 import Peer, { DataConnection } from 'peerjs';
+import { fetchSigRooms, sigHostStart, sigJoin, type SigHostCtl } from './sig';
 
 // ---------------------------------------------------------------------------
-// Discovery комнат «Списки БСХ» — гибридный (Вариант А):
-//  1) PeerJS Hub: пул из 10 фиксированных ID слотов (bsh2-room-slot-0..9).
-//     Хост занимает первый свободный слот и отвечает на PING_INFO метаданными.
-//     Клиенты в главном меню опрашивают слоты каждые 2 секунды.
-//  2) BroadcastChannel: дублирование для мгновенной работы в соседних
-//     вкладках одного браузера (комната появляется без ожидания опроса).
-// Весь игровой трафик идёт напрямую по PeerJS (WebRTC), как и раньше.
+// Discovery комнат «Списки БСХ» — три канала, дедупликация по uid:
+//  1) «сигнал» — same-origin HTTP long-poll через сам адрес игры (см. sig.ts
+//     и signal.server.ts). Без ключей и внешних сервисов: комната появляется
+//     у всех, кто открывает ту же страницу, обновление каждые 2 с.
+//  2) PeerJS Hub — прежний пул из 10 слотов bsh2-room-slot-0..9 (облако)
+//     как запасной канал для статики/аутсайда.
+//  3) BroadcastChannel — мгновенно в соседних вкладках одного браузера.
+// Игровой трафик идёт напрямую по WebRTC DataChannel.
 // ---------------------------------------------------------------------------
 
 export const SLOTS = [
@@ -18,61 +20,97 @@ export const SLOTS = [
 ];
 export const slotId = (s: string) => `bsh2-room-slot-${s}`;
 export const HOST_NAME = 'Агент Норрис';
-export interface Room { slot: string; id: string; title: string; players: number; host?: string }
+export type ChKind = 'sig' | 'peerjs';
+export interface Room { slot: string; id: string; title: string; players: number; host?: string; ch: ChKind; uid?: string }
 
 const BC_NAME = 'bsh2-rooms';
 const BC_TTL = 3500; // комната считается живой, если heartbeat свежее 3.5 с
 
-interface BcMsg { kind: 'room' | 'bye'; id: string; slot?: string; title?: string; players?: number; host?: string; ts: number }
+interface BcMsg { kind: 'room' | 'bye'; id: string; ch?: ChKind; uid?: string; slot?: string; title?: string; players?: number; host?: string; ts: number }
 function openBC(): BroadcastChannel | null {
   try { return typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(BC_NAME) : null; } catch { return null; }
 }
 
+export interface NetStatus { sig: boolean | null; peerjs: boolean | null }
+
 // ============================ СКАНИРОВАНИЕ ============================
-export function scanRooms(onUpdate: (r: Room[]) => void): () => void {
+export function scanRooms(onUpdate: (r: Room[]) => void, onStatus?: (s: NetStatus) => void): () => void {
   let stopped = false;
   let peer: Peer | null = null;
   let peerOpen = false;
   let timer: any = null;
   let recreateTimer: any = null;
+  let sigTimer: any = null;
   const bcRooms = new Map<string, { room: Room; ts: number }>();
   const bc = openBC();
-  let lastSig = '';
+  let lastSigStr = '';
+  let sigRooms: Room[] = [];
+  let peerRooms: Room[] = [];
+  let stSig: boolean | null = null;
+  let stPeer: boolean | null = null;
 
+  const pushSt = () => { if (!stopped && onStatus) onStatus({ sig: stSig, peerjs: stPeer }); };
+  const setSig = (v: boolean | null) => { if (stSig !== v) { stSig = v; pushSt(); } };
+  const setPeer = (v: boolean | null) => { if (stPeer !== v) { stPeer = v; pushSt(); } };
+
+  const key = (r: Room) => r.uid || r.id;
   const emit = () => {
     if (stopped) return;
     const now = Date.now();
-    for (const [id, v] of bcRooms) if (now - v.ts > BC_TTL) bcRooms.delete(id);
+    for (const [k, v] of bcRooms) if (now - v.ts > BC_TTL) bcRooms.delete(k);
     const merged = new Map<string, Room>();
-    for (const v of bcRooms.values()) merged.set(v.room.id, v.room);
-    for (const r of peerRooms) if (!merged.has(r.id)) merged.set(r.id, r);
+    const put = (r: Room) => {
+      const k = key(r);
+      const cur = merged.get(k);
+      if (!cur) merged.set(k, r);
+      else if (cur.ch !== 'sig' && r.ch === 'sig') merged.set(k, r); // предпочитаем локальный канал
+    };
+    for (const v of bcRooms.values()) put(v.room);
+    for (const r of peerRooms) put(r);
+    for (const r of sigRooms) put(r);
     const list = [...merged.values()].sort((a, b) => a.slot.localeCompare(b.slot, undefined, { numeric: true }));
-    const sig = JSON.stringify(list);
-    if (sig !== lastSig) { lastSig = sig; onUpdate(list); }
+    const s = JSON.stringify(list);
+    if (s !== lastSigStr) { lastSigStr = s; onUpdate(list); }
   };
 
-  let peerRooms: Room[] = [];
   if (bc) bc.onmessage = (e: MessageEvent) => {
     const d = e.data as BcMsg;
     if (!d || !d.id) return;
-    if (d.kind === 'bye') { bcRooms.delete(d.id); emit(); return; }
+    const k = d.uid || d.id;
+    if (d.kind === 'bye') { bcRooms.delete(k); emit(); return; }
     if (d.kind === 'room') {
-      bcRooms.set(d.id, { room: { slot: d.slot || '', id: d.id, title: d.title || 'Зона 12', players: d.players ?? 1, host: d.host }, ts: Date.now() });
+      bcRooms.set(k, { room: { slot: d.slot || '', id: d.id, title: d.title || 'Зона 12', players: d.players ?? 1, host: d.host, ch: d.ch || 'peerjs', uid: d.uid }, ts: Date.now() });
       emit();
     }
   };
 
+  // --- канал «сигнал»: HTTP long-poll через адрес игры ---
+  const sigPass = async () => {
+    if (stopped) return;
+    const list = await fetchSigRooms();
+    if (stopped) return;
+    if (list === null) {
+      setSig(false);
+      if (sigRooms.length) { sigRooms = []; emit(); }
+    } else {
+      setSig(true);
+      sigRooms = list.map((r) => ({ slot: String(r.slot), id: r.id, title: r.title, players: r.players, host: r.host, ch: 'sig' as const, uid: r.uid }));
+      emit();
+    }
+    sigTimer = setTimeout(sigPass, 2000);
+  };
+
+  // --- канал PeerJS: опрос 10 фиксированных слотов облака ---
   const makePeer = () => {
     if (stopped) return;
     try { peer = new Peer(); } catch { peer = null; return; }
-    peer.on('open', () => { peerOpen = true; pass(); });
+    peer.on('open', () => { peerOpen = true; setPeer(true); pass(); });
     peer.on('disconnected', () => { try { peer?.reconnect(); } catch { /* */ } });
     peer.on('error', (e: any) => {
-      // Сеть/брокер недоступны — пересоздаём сканер позже (самовосстановление).
-      // BroadcastChannel при этом продолжает отдавать комнаты вкладок.
       if (stopped) return;
       if (e && (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error' || e.type === 'unavailable-id')) {
         peerOpen = false;
+        setPeer(false);
         try { peer?.destroy(); } catch { /* */ }
         peer = null;
         clearTimeout(recreateTimer);
@@ -89,13 +127,12 @@ export function scanRooms(onUpdate: (r: Room[]) => void): () => void {
       if (--pending === 0 && !stopped) {
         peerRooms = found.slice();
         emit();
-        timer = setTimeout(pass, 2000); // опрос каждые 2 секунды
+        timer = setTimeout(pass, 2000);
       }
     };
     SLOTS.forEach((s, idx) => {
       let finished = false;
       const fin = () => { if (!finished) { finished = true; done(); } };
-      // лёгкий стаггер, чтобы не долбить брокер десятью коннектами сразу
       setTimeout(() => {
         if (stopped || !peer || !peerOpen) { fin(); return; }
         let c: DataConnection;
@@ -105,7 +142,7 @@ export function scanRooms(onUpdate: (r: Room[]) => void): () => void {
         c.on('open', () => { try { c.send({ t: 'info' }); } catch { /* */ } });
         c.on('data', (d: any) => {
           if (d && d.t === 'info') {
-            if ((d.players ?? 1) < 2) found.push({ slot: s.slot, id: slotId(s.slot), title: d.title || s.title, players: d.players ?? 1, host: d.host });
+            if ((d.players ?? 1) < 2) found.push({ slot: s.slot, id: slotId(s.slot), title: d.title || s.title, players: d.players ?? 1, host: d.host, ch: 'peerjs', uid: d.uid });
             clearTimeout(to); try { c.close(); } catch { /* */ } fin();
           }
         });
@@ -115,95 +152,186 @@ export function scanRooms(onUpdate: (r: Room[]) => void): () => void {
     });
   };
 
+  void sigPass();
   makePeer();
-  // периодическая перерисовка: чистит протухшие BC-комнаты и подстраховывает опрос
   const tick = setInterval(emit, 1000);
 
   return () => {
     stopped = true;
-    clearTimeout(timer); clearTimeout(recreateTimer); clearInterval(tick);
+    clearTimeout(timer); clearTimeout(recreateTimer); clearTimeout(sigTimer); clearInterval(tick);
     try { peer?.destroy(); } catch { /* */ }
     try { bc?.close(); } catch { /* */ }
   };
 }
 
 // ============================ ХОСТ ============================
-export interface HostHandle { peer: Peer; title: string; send: (m: any) => void; hasGuest: () => boolean; close: () => void }
+export interface HostHandle { title: string; send: (m: any) => void; hasGuest: () => boolean; close: () => void }
+
+/** Единый интерфейс соединения с гостем: peerjs DataConnection или RtcLink. */
+interface Conn { send(m: any): void; close(): void; open: boolean; on(ev: string, cb: (d?: any) => void): unknown }
+
 export function hostRoom(h: { onGuest: () => void; onLeave: () => void; onMsg: (m: any) => void }): Promise<HostHandle | null> {
   return new Promise((resolve) => {
-    let idx = 0, resolved = false, guest: DataConnection | null = null;
+    const uid = Math.random().toString(36).slice(2, 10);
+    let stopped = false;
+    let resolved = false;
+    let sigOk = false, sigDone = false, pjOk = false, pjDone = false;
+    let active: Conn | null = null;
+    let title = '';
+    let sigCtl: SigHostCtl | null = null; // живые геттеры: id/slot/title обновляются при перерегистрации
+    let pjInfo: { id: string; slot: string; title: string } | null = null;
+    let sigClose: (() => void) | null = null;
+    let pjClose: (() => void) | null = null;
     let bc: BroadcastChannel | null = null;
     let bcTimer: any = null;
-    let curSlot = SLOTS[0];
 
-    const broadcast = () => {
-      if (!bc) return;
-      const msg: BcMsg = { kind: 'room', id: slotId(curSlot.slot), slot: curSlot.slot, title: curSlot.title, players: guest ? 2 : 1, host: HOST_NAME, ts: Date.now() };
-      try { bc.postMessage(msg); } catch { /* */ }
+    const announce = () => {
+      if (!bc || stopped) return;
+      const sig = sigCtl;
+      const info = sig ? { id: sig.id, slot: String(sig.slot), title: sig.title } : pjInfo;
+      if (!info) return;
+      try {
+        bc.postMessage({ kind: 'room', id: info.id, ch: sig ? 'sig' : 'peerjs', uid, slot: info.slot, title: info.title, players: active ? 2 : 1, host: HOST_NAME, ts: Date.now() } as BcMsg);
+      } catch { /* */ }
     };
-    const stopBc = () => { clearInterval(bcTimer); bcTimer = null; try { bc?.close(); } catch { /* */ } bc = null; };
 
-    const tryNext = () => {
-      if (resolved) return;
-      if (idx >= SLOTS.length) { resolved = true; resolve(null); return; }
-      const s = SLOTS[idx++];
-      curSlot = s;
+    const bindConn = (c: Conn, onReady?: () => void): boolean => {
+      if (active || stopped) return false;
+      active = c;
+      const drop = () => { if (active === c) { active = null; h.onLeave(); announce(); } };
+      c.on('close', drop);
+      c.on('error', drop);
+      if (onReady) onReady();
+      h.onGuest();
+      announce();
+      return true;
+    };
+
+    const mkHandle = (): HostHandle => ({
+      title,
+      send: (m) => { try { if (active) active.send(m); } catch { /* */ } },
+      hasGuest: () => !!active && active.open,
+      close: () => {
+        stopped = true;
+        if (bcTimer) { clearInterval(bcTimer); bcTimer = null; }
+        if (bc) {
+          try { const byeId = sigCtl ? sigCtl.id : pjInfo ? pjInfo.id : ''; if (byeId) bc.postMessage({ kind: 'bye', id: byeId, uid, ts: Date.now() } as BcMsg); } catch { /* */ }
+          try { bc.close(); } catch { /* */ }
+          bc = null;
+        }
+        if (sigClose) { try { sigClose(); } catch { /* */ } sigClose = null; }
+        if (pjClose) { try { pjClose(); } catch { /* */ } pjClose = null; }
+        const a = active; active = null; try { a?.close(); } catch { /* */ }
+      },
+    });
+
+    const tryResolve = () => {
+      if (resolved || stopped) return;
+      if (sigOk || (sigDone && pjOk)) { resolved = true; resolve(mkHandle()); return; }
+      if (sigDone && pjDone) {
+        resolved = true;
+        stopped = true;
+        if (bcTimer) { clearInterval(bcTimer); bcTimer = null; }
+        try { bc?.close(); } catch { /* */ }
+        bc = null;
+        resolve(null);
+      }
+    };
+
+    // --- канал «сигнал» (same-origin) ---
+    void (async () => {
+      const ctl = await sigHostStart({
+        uid,
+        hostName: HOST_NAME,
+        titleFor: (slot) => (SLOTS[slot] ? SLOTS[slot].title : 'Зона 12'),
+        canAccept: () => !active && !stopped,
+        onLink: (link) => {
+          link.on('open', () => {
+            const ok = bindConn(link, () => { link.on('data', (m) => { if (active === link) h.onMsg(m); }); });
+            if (!ok) link.close();
+          });
+        },
+      });
+      if (stopped) { if (ctl) ctl.close(); return; }
+      if (ctl) {
+        sigCtl = ctl;
+        sigClose = () => ctl.close();
+        title = ctl.title;
+        sigOk = true;
+      }
+      sigDone = true;
+      tryResolve();
+    })();
+
+    // --- канал PeerJS (облако, запасной) ---
+    const pjTryNext = (idx: number) => {
+      if (stopped) return;
+      if (idx >= SLOTS.length) { pjDone = true; tryResolve(); return; }
+      const s = SLOTS[idx];
       let peer: Peer;
-      try { peer = new Peer(slotId(s.slot)); } catch { tryNext(); return; }
+      try { peer = new Peer(slotId(s.slot)); } catch { pjTryNext(idx + 1); return; }
       let settled = false;
-      // Таймаут СЛОТА (а не всей операции): не занялся за 6 с — пробуем следующий слот.
       const to = setTimeout(() => {
-        if (settled || resolved) return;
+        if (settled || stopped) return;
         settled = true;
         try { peer.destroy(); } catch { /* */ }
-        tryNext();
+        pjTryNext(idx + 1);
       }, 6000);
+      const advance = () => {
+        if (settled || stopped) return;
+        settled = true;
+        clearTimeout(to);
+        try { peer.destroy(); } catch { /* */ }
+        pjTryNext(idx + 1);
+      };
       peer.on('disconnected', () => { try { peer.reconnect(); } catch { /* */ } });
       peer.on('error', (e: any) => {
-        if (resolved) return; // после открытия ошибки пира не должны ронять комнату
-        if (settled) return;
+        if (stopped || settled) return;
         const type = e && e.type;
-        if (type === 'unavailable-id') { settled = true; clearTimeout(to); try { peer.destroy(); } catch { /* */ } tryNext(); }
-        else if (type === 'network' || type === 'server-error' || type === 'socket-error') { settled = true; clearTimeout(to); try { peer.destroy(); } catch { /* */ } tryNext(); }
-        else if (type === 'invalid-id') { settled = true; clearTimeout(to); try { peer.destroy(); } catch { /* */ } tryNext(); }
+        if (type === 'unavailable-id' || type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'invalid-id') advance();
       });
       peer.on('open', () => {
-        if (settled || resolved) return;
-        settled = true; clearTimeout(to); resolved = true;
-        bc = openBC();
-        if (bc) { broadcast(); bcTimer = setInterval(broadcast, 1000); }
-        peer.on('connection', (c) => {
+        if (stopped) { try { peer.destroy(); } catch { /* */ } return; }
+        if (settled) { try { peer.destroy(); } catch { /* */ } return; }
+        settled = true;
+        clearTimeout(to);
+        pjInfo = { id: slotId(s.slot), slot: s.slot, title: s.title };
+        pjClose = () => { try { peer.destroy(); } catch { /* */ } };
+        if (!title) title = s.title;
+        pjOk = true;
+        peer.on('connection', (c: DataConnection) => {
           c.on('data', (d: any) => {
             if (!d) return;
-            if (d.t === 'info') { try { c.send({ t: 'info', players: guest ? 2 : 1, title: s.title, host: HOST_NAME }); } catch { /* */ } return; }
+            if (d.t === 'info') { try { c.send({ t: 'info', players: active ? 2 : 1, title: s.title, host: HOST_NAME, uid }); } catch { /* */ } return; }
             if (d.t === 'join') {
-              if (guest) { try { c.send({ t: 'full' }); } catch { /* */ } return; }
-              guest = c; try { c.send({ t: 'welcome' }); } catch { /* */ } broadcast(); h.onGuest(); return;
+              const cc = c as unknown as Conn;
+              const ok = bindConn(cc, () => { try { c.send({ t: 'welcome' }); } catch { /* */ } });
+              if (!ok) { try { c.send({ t: 'full' }); } catch { /* */ } }
+              announce();
+              return;
             }
-            if (c === guest) h.onMsg(d);
+            if (active === (c as unknown as Conn)) h.onMsg(d);
           });
-          c.on('close', () => { if (c === guest) { guest = null; broadcast(); h.onLeave(); } });
-          c.on('error', () => { if (c === guest) { guest = null; broadcast(); h.onLeave(); } });
         });
-        resolve({
-          peer, title: s.title,
-          send: (m) => { try { if (guest && guest.open) guest.send(m); } catch { /* */ } },
-          hasGuest: () => !!guest,
-          close: () => {
-            try { bc?.postMessage({ kind: 'bye', id: slotId(s.slot), ts: Date.now() } as BcMsg); } catch { /* */ }
-            stopBc();
-            try { peer.destroy(); } catch { /* */ }
-          },
-        });
+        tryResolve();
       });
     };
-    tryNext();
+    pjTryNext(0);
+
+    bc = openBC();
+    if (bc) bcTimer = setInterval(announce, 1000);
   });
 }
 
 // ============================ ГОСТЬ ============================
 export interface GuestHandle { send: (m: any) => void; close: () => void }
-export function joinRoom(id: string, h: { onMsg: (m: any) => void; onClose: () => void }): Promise<GuestHandle | null> {
+
+export function joinRoom(id: string, h: { onMsg: (m: any) => void; onClose: () => void }, ch?: ChKind): Promise<GuestHandle | null> {
+  if (ch === 'sig') return sigJoin(id, h);
+  return joinPeerjs(id, h);
+}
+
+function joinPeerjs(id: string, h: { onMsg: (m: any) => void; onClose: () => void }): Promise<GuestHandle | null> {
   return new Promise((resolve) => {
     let peer: Peer; let done = false; let conn: DataConnection | null = null;
     try { peer = new Peer(); } catch { resolve(null); return; }
@@ -212,8 +340,6 @@ export function joinRoom(id: string, h: { onMsg: (m: any) => void; onClose: () =
     peer.on('disconnected', () => { try { peer.reconnect(); } catch { /* */ } });
     peer.on('error', () => {
       if (!done) { clearTimeout(to); fail(); }
-      // После подключения — только если реально порвалось соединение.
-      // Транзиентные ошибки брокера не должны выкидывать гостя в меню.
       else if (conn && !conn.open) h.onClose();
     });
     peer.on('open', () => {
