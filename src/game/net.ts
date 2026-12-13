@@ -400,25 +400,36 @@ export interface GuestHandle { send: (m: any) => void; close: () => void }
 let lastJoinErr = '';
 export function netLastError(): string { return lastJoinErr; }
 
+/** Подключение: запускает ВСЕ доступные пути параллельно, побеждает первый живой. */
 export async function joinRoom(id: string, h: { onMsg: (m: any) => void; onClose: () => void }, ch?: ChKind, pid?: string): Promise<GuestHandle | null> {
   lastJoinErr = '';
-  if (ch === 'supab') {
-    const g = await supabJoin(id, h);
-    if (g) return g;
-    lastJoinErr = supabLastErr() || 'supab';
-  } else if (ch === 'sig') {
-    const g = await sigJoin(id, h);
-    if (g) return g;
-    lastJoinErr = 'локальный сигнал';
-  }
-  // запасной путь: PeerJS-слот хоста (облако) — если он был в объявлении
-  const pj = pid && pid !== id ? pid : (ch === 'peerjs' || !ch ? id : '');
-  if (pj) {
-    const g = await joinPeerjs(pj, h);
-    if (g) return g;
-    if (!lastJoinErr) lastJoinErr = 'облако PeerJS';
-  }
-  return null;
+  const paths: { tag: () => string; run: (hh: { onMsg: (m: any) => void; onClose: () => void }) => Promise<GuestHandle | null> }[] = [];
+  if (ch === 'supab') paths.push({ tag: () => supabLastErr() || 'supab-канал', run: (hh) => supabJoin(id, hh) });
+  else if (ch === 'sig') paths.push({ tag: () => 'локальный сигнал', run: (hh) => sigJoin(id, hh) });
+  else paths.push({ tag: () => 'облако PeerJS', run: (hh) => joinPeerjs(id, hh) });
+  // параллельный запасной путь — PeerJS-слот хоста (если он есть в объявлении комнаты)
+  const pj = pid && pid !== id ? pid : '';
+  if (pj) paths.push({ tag: () => 'облако PeerJS', run: (hh) => joinPeerjs(pj, hh) });
+
+  return new Promise<GuestHandle | null>((resolve) => {
+    let winner: GuestHandle | null = null;
+    let failed = 0;
+    const errs: string[] = [];
+    for (const pth of paths) {
+      let won = false;
+      const hh = {
+        onMsg: (m: any) => { if (won) h.onMsg(m); },
+        onClose: () => { if (won) h.onClose(); },
+      };
+      void pth.run(hh).then((g) => {
+        if (winner) { try { g?.close(); } catch { /* проигравший — закрываем */ } return; }
+        if (g) { winner = g; won = true; resolve(g); return; }
+        failed++;
+        errs.push(pth.tag());
+        if (failed >= paths.length) { lastJoinErr = errs.join(' · '); resolve(null); }
+      });
+    }
+  });
 }
 
 function joinPeerjs(id: string, h: { onMsg: (m: any) => void; onClose: () => void }): Promise<GuestHandle | null> {
