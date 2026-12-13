@@ -67,7 +67,7 @@ export default function Menu({ onStart, msg }: { onStart: (k: any) => void; msg:
       <div className="menu-right">
         <h2 className="px-text">Списки БСХ</h2>
         {rooms.length === 0 ? <div className="empty px-text">Тут пока пусто</div> : rooms.map((r) => (
-          <button key={r.id} className="room px-text" onClick={() => onStart({ kind: 'join', id: r.id })}>{r.title}<small>агентов: {r.players}/2 · присоединиться</small></button>
+          <button key={r.id} className="room px-text" onClick={() => onStart({ kind: 'join', id: r.id })}>{r.title}<small>{r.host ? r.host + ' · ' : ''}агентов: {r.players}/2 · присоединиться</small></button>
         ))}
       </div>
       {keys && <Controls onClose={() => setKeys(false)} />}

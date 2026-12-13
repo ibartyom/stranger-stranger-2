@@ -56,6 +56,7 @@ function extraArt() {
 function lobby(): WMap {
   const m = nm('lobby', 'Бюро Странной Херни', 28, 15, T.TILE, 'lobby', 0, 'Бюро Странной Херни');
   m.indoor = true; rect(m, 0, 0, 28, 2, T.WALL); rect(m, 0, 14, 28, 1, T.WALL); rect(m, 0, 0, 1, 15, T.WALL); rect(m, 27, 0, 1, 15, T.WALL);
+  rect(m, 12, 14, 4, 1, T.CARPET); // дверной проём на юг (выход в «Зону 12») — иначе стена блокирует переход
   rect(m, 11, 5, 6, 9, T.CARPET); rect(m, 12, 4, 4, 1, T.CARPET);
   const d = (img: Cv, x: number, y: number) => m.dec.push({ img, x, y });
   d(ART.window, 28, 6); d(ART.poster, 62, 8); d(ART.board, 84, 4); d(ART.clock, 126, 8); d(ART.logo, 152, 5); d(ART.window, 214, 6); d(ART.poster, 246, 8); d(ART.window, 280, 6); d(ART.painting, 340, 4); d(ART.window, 372 - 20, 6);
@@ -251,6 +252,7 @@ function cellar(): WMap {
 }
 function secret(): WMap {
   const m = houseBase('secret', 'Тайная комната', 12, 9, 0.7, T.STONE);
+  rect(m, 5, 8, 2, 1, T.STONE); // дверной проём на юг — иначе стена блокирует выход
   m.exits.push({ x: 5, y: 8, w: 2, h: 1, to: 'house1', spawn: 'fromSecret' });
   obj(m, ART.chest, 6, 3, { act: 'secretchest', label: 'Открыть сундук', ir: 26, sh: 16, light: { r: 40, fl: 1, dy: 6, col: 'red' } });
   obj(m, ART.candle, 3, 3, { sol: [], light: { r: 56, fl: 1, dy: 6 }, anim: 'candle', img: ART.candle } as any); obj(m, ART.candle, 9, 3, { sol: [], light: { r: 56, fl: 1, dy: 6 }, anim: 'candle', img: ART.candle } as any);

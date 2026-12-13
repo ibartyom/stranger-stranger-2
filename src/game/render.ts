@@ -161,6 +161,26 @@ export function drawWorld(ctx: CanvasRenderingContext2D) {
     if ((tt === T.GRASS || tt === T.FGROUND) && m.amb.tufts !== false && hash2(x, y, 77) < 0.28) { const sw = Math.round(Math.sin(t * 1.8 + x * 0.9 + y * 0.4) * 1.2); const tf = tuftImg(); ctx.drawImage(tf, x * 16 + 3 + (hash2(x, y, 5) * 6 | 0) + sw, y * 16 + 8 + (hash2(x, y, 6) * 5 | 0)); }
   }
   for (const d of m.dec) if (!d.when || d.when(F)) ctx.drawImage(d.img, d.x, d.y);
+  // подсветка клеток выходов: пульсирующая рамка + стрелка по краю карты
+  for (const ex of m.exits) {
+    if (ex.when && !ex.when(F)) continue;
+    const X = ex.x * 16, Y = ex.y * 16, EW = ex.w * 16, EH = ex.h * 16;
+    const pulse = 0.28 + Math.sin(t * 3 + ex.x * 1.7 + ex.y) * 0.12;
+    ctx.globalAlpha = pulse * 0.5; ctx.fillStyle = C.red; ctx.fillRect(X, Y, EW, EH);
+    ctx.globalAlpha = 0.45 + Math.sin(t * 3 + ex.x * 1.7 + ex.y) * 0.2; ctx.strokeStyle = C.red; ctx.lineWidth = 1;
+    ctx.strokeRect(X + 0.5, Y + 0.5, EW - 1, EH - 1);
+    ctx.globalAlpha = 1;
+    const cx = X + EW / 2, cy = Y + EH / 2, bob = Math.round(Math.sin(t * 4) * 1.5);
+    let dx = 0, dy = 0;
+    if (ex.y === 0) dy = -1; else if (ex.y + ex.h >= m.h) dy = 1; else if (ex.x === 0) dx = -1; else if (ex.x + ex.w >= m.w) dx = 1;
+    if (dx || dy) {
+      const px = Math.round(cx + dx * 4 + bob * dx), py = Math.round(cy + dy * 4 + bob * dy);
+      ctx.fillStyle = '#0b0a10'; ctx.beginPath();
+      ctx.moveTo(px + dx * 5, py + dy * 5); ctx.lineTo(px - dy * 4 - dx * 2, py + dx * 4 - dy * 2); ctx.lineTo(px + dy * 4 - dx * 2, py - dx * 4 - dy * 2); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#ffe066'; ctx.beginPath();
+      ctx.moveTo(px + dx * 4, py + dy * 4); ctx.lineTo(px - dy * 3 - dx * 1, py + dx * 3 - dy * 1); ctx.lineTo(px + dy * 3 - dx * 1, py - dx * 3 - dy * 1); ctx.closePath(); ctx.fill();
+    }
+  }
   // след метки клика
   drawMarker(ctx);
   // опасные зоны щупалец
