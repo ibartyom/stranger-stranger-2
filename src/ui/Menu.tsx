@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { scanRooms, Room } from '../game/net';
-import { loadSupa, saveSupa } from '../game/supab';
+import { loadSupa, saveSupa, supabKeyCheck } from '../game/supab';
 import { hasSave } from '../game/engine';
 import { CARDS, CARD_ORDER, CONTROLS_HELP } from '../game/story';
 import { cardIcon } from '../game/portraits';
@@ -55,6 +55,7 @@ export default function Menu({ onStart, msg }: { onStart: (k: any) => void; msg:
   const [netOpen, setNetOpen] = useState(false);
   const [suUrl, setSuUrl] = useState(() => loadSupa()?.url || '');
   const [suKey, setSuKey] = useState(() => loadSupa()?.key || '');
+  const [keyChk, setKeyChk] = useState('');
   useEffect(() => { const stop = scanRooms(setRooms, setNetSt); return stop; }, []);
   const save = hasSave();
   return (
@@ -94,8 +95,10 @@ export default function Menu({ onStart, msg }: { onStart: (k: any) => void; msg:
               <input value={suKey} onChange={(e) => setSuKey(e.target.value)} placeholder="eyJhbGciOiJIUzI1NiIs..."
                 style={{ width: '100%', background: '#14131c', border: '1px solid #3a3752', color: '#e8e6f5', padding: '.45em', margin: '.25em 0 1em', font: 'inherit' }} />
               <div style={{ textAlign: 'center' }}>
-                <button className="menu-btn" onClick={() => { saveSupa({ url: suUrl.trim(), key: suKey.trim() }); location.reload(); }}>Сохранить</button>
+                <button className="menu-btn" onClick={() => { saveSupa({ url: suUrl.trim(), key: suKey.trim() }); location.reload(); }}>Сохранить</button>{' '}
+                <button className="menu-btn" onClick={() => { setKeyChk('проверяю…'); void supabKeyCheck({ url: suUrl.trim(), key: suKey.trim() }).then((r) => setKeyChk(r.ok ? '✓ ключ принят' : '✗ ' + r.err)); }}>Проверить ключ</button>
               </div>
+              {keyChk && <div style={{ marginTop: '.6em', color: keyChk.startsWith('✓') ? '#7ddc7d' : keyChk.startsWith('✗') ? '#e07a7a' : '#8c8aa0', fontSize: '.9em' }}>{keyChk}</div>}
             </div>
             <div style={{ marginTop: '1.2em', textAlign: 'center', color: '#8c8aa0' }}>[ клик — закрыть ]</div>
           </div>
