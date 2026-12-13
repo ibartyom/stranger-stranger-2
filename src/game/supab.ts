@@ -39,6 +39,29 @@ export function supaClient(): SupabaseClient | null {
 const LIST_CH = 'bsh2-list';
 let lastSupabErr = '';
 export function supabLastErr(): string { return lastSupabErr; }
+
+/** Жёсткая проверка ключа: GET /rest/v1/ принимает только валидный ключ проекта.
+ *  Дополнительно отвергает service_role («sb_secret_…») — в клиенте его нельзя. */
+export async function supabKeyCheck(cfg?: SupaCfg): Promise<{ ok: boolean; err: string }> {
+  const c = cfg && cfg.url && cfg.key ? cfg : loadSupa();
+  if (!c) return { ok: false, err: 'ключи не заданы' };
+  try {
+    const part = c.key.split('.')[1] || '';
+    const payload = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
+    if (payload && payload.role === 'service_role') {
+      return { ok: false, err: 'это СЕКРЕТНЫЙ ключ (service_role) — в клиенте нельзя, возьмите anon или publishable' };
+    }
+  } catch { /* не JWT (publishable) — это нормально, проверяем сетью */ }
+  try {
+    const res = await fetch(c.url.replace(/\/$/, '') + '/rest/v1/', {
+      headers: { apikey: c.key, Authorization: 'Bearer ' + c.key },
+    });
+    if (res.ok) return { ok: true, err: '' };
+    return { ok: false, err: 'сервер отклонил ключ (HTTP ' + res.status + ')' };
+  } catch (e) {
+    return { ok: false, err: 'нет связи с проектом: ' + (e as Error).message };
+  }
+}
 const rnd = () => Math.random().toString(36).slice(2, 8);
 
 // ----------------------------------------------------------------- ХОСТ ----
