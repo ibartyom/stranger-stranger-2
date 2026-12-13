@@ -1,6 +1,6 @@
 import Peer, { DataConnection } from 'peerjs';
 import { fetchSigRooms, sigHostStart, sigJoin, type SigHostCtl } from './sig';
-import { loadSupa, supaClient, supabHostStart, supabJoin, type SupaHostCtl } from './supab';
+import { loadSupa, supaClient, supabHostStart, supabJoin, supabLastErr, type SupaHostCtl } from './supab';
 
 // ---------------------------------------------------------------------------
 // Discovery комнат «Списки БСХ» — три канала, дедупликация по uid:
@@ -22,12 +22,12 @@ export const SLOTS = [
 export const slotId = (s: string) => `bsh2-room-slot-${s}`;
 export const HOST_NAME = 'Агент Норрис';
 export type ChKind = 'sig' | 'peerjs' | 'supab';
-export interface Room { slot: string; id: string; title: string; players: number; host?: string; ch: ChKind; uid?: string }
+export interface Room { slot: string; id: string; title: string; players: number; host?: string; ch: ChKind; uid?: string; pid?: string }
 
 const BC_NAME = 'bsh2-rooms';
 const BC_TTL = 3500; // комната считается живой, если heartbeat свежее 3.5 с
 
-interface BcMsg { kind: 'room' | 'bye'; id: string; ch?: ChKind; uid?: string; slot?: string; title?: string; players?: number; host?: string; ts: number }
+interface BcMsg { kind: 'room' | 'bye'; id: string; ch?: ChKind; uid?: string; slot?: string; title?: string; players?: number; host?: string; pid?: string; ts: number }
 function openBC(): BroadcastChannel | null {
   try { return typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(BC_NAME) : null; } catch { return null; }
 }
@@ -66,6 +66,7 @@ export function scanRooms(onUpdate: (r: Room[]) => void, onStatus?: (s: NetStatu
     const merged = new Map<string, Room>();
     const pref: Record<string, number> = { supab: 3, sig: 2, peerjs: 1 };
     const put = (r: Room) => {
+      if (r.players > 1) return; // занятые комнаты не показываем
       const k = key(r);
       const cur = merged.get(k);
       if (!cur) merged.set(k, r);
@@ -86,7 +87,7 @@ export function scanRooms(onUpdate: (r: Room[]) => void, onStatus?: (s: NetStatu
     const k = d.uid || d.id;
     if (d.kind === 'bye') { bcRooms.delete(k); emit(); return; }
     if (d.kind === 'room') {
-      bcRooms.set(k, { room: { slot: d.slot || '', id: d.id, title: d.title || 'Зона 12', players: d.players ?? 1, host: d.host, ch: d.ch || 'peerjs', uid: d.uid }, ts: Date.now() });
+      bcRooms.set(k, { room: { slot: d.slot || '', id: d.id, title: d.title || 'Зона 12', players: d.players ?? 1, host: d.host, ch: d.ch || 'peerjs', uid: d.uid, pid: d.pid }, ts: Date.now() });
       emit();
     }
   };
@@ -102,7 +103,7 @@ export function scanRooms(onUpdate: (r: Room[]) => void, onStatus?: (s: NetStatu
       if (stopped || !payload || !payload.id) return;
       const k = String(payload.uid || payload.id);
       supaTs.set(k, Date.now());
-      const room: Room = { slot: String(payload.slot ?? 0), id: String(payload.id), title: String(payload.title || 'Зона 12'), players: Number(payload.players ?? 1), host: payload.host, ch: 'supab', uid: payload.uid };
+      const room: Room = { slot: String(payload.slot ?? 0), id: String(payload.id), title: String(payload.title || 'Зона 12'), players: Number(payload.players ?? 1), host: payload.host, ch: 'supab', uid: payload.uid, pid: payload.pid };
       supaRooms = [...supaRooms.filter((r) => key(r) !== k), room];
       setSupab(true);
       emit();
@@ -233,7 +234,7 @@ export function hostRoom(h: { onGuest: () => void; onLeave: () => void; onMsg: (
           : pjInfo ? { id: pjInfo.id, slot: pjInfo.slot, title: pjInfo.title, ch: 'peerjs' as ChKind } : null;
       if (!info) return;
       try {
-        bc.postMessage({ kind: 'room', id: info.id, ch: info.ch, uid, slot: info.slot, title: info.title, players: active ? 2 : 1, host: HOST_NAME, ts: Date.now() } as BcMsg);
+        bc.postMessage({ kind: 'room', id: info.id, ch: info.ch, uid, slot: info.slot, title: info.title, players: active ? 2 : 1, host: HOST_NAME, pid: pjInfo ? pjInfo.id : undefined, ts: Date.now() } as BcMsg);
       } catch { /* */ }
     };
 
@@ -315,6 +316,7 @@ export function hostRoom(h: { onGuest: () => void; onLeave: () => void; onMsg: (
           hostName: HOST_NAME,
           titleFor: (slot) => (SLOTS[slot] ? SLOTS[slot].title : 'Зона 12'),
           canAccept: () => !active && !stopped,
+          peerId: () => (pjInfo ? pjInfo.id : undefined),
           onLink: (link) => {
             link.on('open', () => {
               const ok = bindConn(link, () => { link.on('data', (m) => { if (active === link) h.onMsg(m); }); });
@@ -395,10 +397,28 @@ export function hostRoom(h: { onGuest: () => void; onLeave: () => void; onMsg: (
 // ============================ ГОСТЬ ============================
 export interface GuestHandle { send: (m: any) => void; close: () => void }
 
-export function joinRoom(id: string, h: { onMsg: (m: any) => void; onClose: () => void }, ch?: ChKind): Promise<GuestHandle | null> {
-  if (ch === 'sig') return sigJoin(id, h);
-  if (ch === 'supab') return supabJoin(id, h);
-  return joinPeerjs(id, h);
+let lastJoinErr = '';
+export function netLastError(): string { return lastJoinErr; }
+
+export async function joinRoom(id: string, h: { onMsg: (m: any) => void; onClose: () => void }, ch?: ChKind, pid?: string): Promise<GuestHandle | null> {
+  lastJoinErr = '';
+  if (ch === 'supab') {
+    const g = await supabJoin(id, h);
+    if (g) return g;
+    lastJoinErr = supabLastErr() || 'supab';
+  } else if (ch === 'sig') {
+    const g = await sigJoin(id, h);
+    if (g) return g;
+    lastJoinErr = 'локальный сигнал';
+  }
+  // запасной путь: PeerJS-слот хоста (облако) — если он был в объявлении
+  const pj = pid && pid !== id ? pid : (ch === 'peerjs' || !ch ? id : '');
+  if (pj) {
+    const g = await joinPeerjs(pj, h);
+    if (g) return g;
+    if (!lastJoinErr) lastJoinErr = 'облако PeerJS';
+  }
+  return null;
 }
 
 function joinPeerjs(id: string, h: { onMsg: (m: any) => void; onClose: () => void }): Promise<GuestHandle | null> {

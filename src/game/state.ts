@@ -15,7 +15,7 @@ export const L: any = {
   path: [] as any[], keys: {} as Record<string, boolean>, mouse: { x: 0, y: 0, down: false, wx: 0, wy: 0 }, t: 0,
   bubbles: {} as Record<string, any>, outbox: [] as any[], dlg: null as any, hint: '', toast: null as any, banner: null as any,
   net: null as any, mapId: '', pending: null as any, started: false, rollCd: 0, swingCd: 0, ambient: null as any,
-  netMsg: '', lastSnapAt: 0, cps: 0, dlgGrant: null as any, titleT: 0, endStage: 0, bossFx: 0,
+  netMsg: '', lastSnapAt: 0, cps: 0, dlgGrant: null as any, titleT: 0, endStage: 0, bossFx: 0, pause: false,
 };
 
 export const H: Record<string, (...a: any[]) => any> = {};

@@ -37,6 +37,8 @@ export function supaClient(): SupabaseClient | null {
 }
 
 const LIST_CH = 'bsh2-list';
+let lastSupabErr = '';
+export function supabLastErr(): string { return lastSupabErr; }
 const rnd = () => Math.random().toString(36).slice(2, 8);
 
 // ----------------------------------------------------------------- ХОСТ ----
@@ -48,6 +50,7 @@ export function supabHostStart(o: {
   titleFor: (slot: number) => string;
   canAccept: () => boolean;
   onLink: (link: RtcLink, from: string) => void;
+  peerId?: () => string | undefined;
 }): Promise<SupaHostCtl | null> {
   return new Promise((resolve) => {
     const supa = supaClient();
@@ -74,6 +77,7 @@ export function supabHostStart(o: {
               const link = new RtcLink((m) => { void sig.send({ type: 'broadcast', event: 'sig', payload: { from: id, data: m } }); });
               links.set(from, link);
               link.on('close', () => { links.delete(from); early.delete(from); });
+              setTimeout(() => { if (!link.open) link.close(); }, 12000); // висящий оффер без ответа
               const buf = early.get(from);
               if (buf) { early.delete(from); for (const c of buf) void link.addIce(c); }
               o.onLink(link, from);
@@ -111,7 +115,7 @@ export function supabHostStart(o: {
       const announce = () => {
         if (stopped) return;
         try {
-          void list.send({ type: 'broadcast', event: 'room', payload: { id, slot, title: o.titleFor(slot), players: o.canAccept() ? 1 : 2, host: o.hostName, uid: o.uid } });
+          void list.send({ type: 'broadcast', event: 'room', payload: { id, slot, title: o.titleFor(slot), players: o.canAccept() ? 1 : 2, host: o.hostName, uid: o.uid, pid: o.peerId ? o.peerId() : undefined } });
         } catch { /* */ }
       };
       announce();
@@ -132,13 +136,17 @@ export function supabJoin(roomId: string, cb: { onMsg: (m: any) => void; onClose
     const ch = supa.channel(roomId);
 
     const halt = () => { stopped = true; };
-    const fail = () => {
+    const fail = (reason: string) => {
       if (joined || stopped) return;
       joined = true; halt();
+      lastSupabErr = reason;
+      if (retryT) clearInterval(retryT);
       try { link?.close(); } catch { /* */ }
       void ch.unsubscribe();
       resolve(null);
     };
+    let retryT: ReturnType<typeof setInterval> | null = null;
+    let lastOffer: any = null;
     const closedAfterJoin = () => {
       if (!opened || stopped) return;
       halt(); void ch.unsubscribe();
@@ -153,16 +161,19 @@ export function supabJoin(roomId: string, cb: { onMsg: (m: any) => void; onClose
         try {
           if (data.t === 'answer' && !opened) await link!.acceptAnswer(data.sdp);
           else if (data.t === 'ice') await link!.addIce(data.c);
-          else if (data.t === 'full') fail();
+          else if (data.t === 'full') fail('комната уже занята');
         } catch { /* */ }
       })();
     });
 
     const boot = async () => {
       const st = await new Promise<string>((res) => ch.subscribe((s) => res(s), 8000));
-      if (st !== 'SUBSCRIBED') { resolve(null); return; }
+      if (st !== 'SUBSCRIBED') { lastSupabErr = 'канал не подписался (' + st + ')'; resolve(null); return; }
       if (stopped) { void ch.unsubscribe(); return; }
-      link = new RtcLink((m) => { void ch.send({ type: 'broadcast', event: 'sig', payload: { from: myId, data: m } }); });
+      link = new RtcLink((m) => {
+        if (m && m.t === 'offer') lastOffer = m;
+        void ch.send({ type: 'broadcast', event: 'sig', payload: { from: myId, data: m } });
+      });
       link.on('open', () => {
         if (stopped) { link?.close(); return; }
         opened = true;
@@ -171,14 +182,18 @@ export function supabJoin(roomId: string, cb: { onMsg: (m: any) => void; onClose
         const lk = link!;
         lk.on('data', (m) => { if (!stopped) cb.onMsg(m); });
         lk.on('close', () => { if (opened && !stopped) closedAfterJoin(); });
+        if (retryT) { clearInterval(retryT); retryT = null; }
+        lastSupabErr = '';
         resolve({
           send: (m) => lk.send(m),
-          close: () => { if (stopped) return; halt(); void ch.unsubscribe(); lk.close(); },
+          close: () => { if (stopped) return; halt(); if (retryT) clearInterval(retryT); void ch.unsubscribe(); lk.close(); },
         });
       });
-      link.on('close', () => { if (!joined) fail(); });
-      try { await link.startAsOfferer(); } catch { fail(); return; }
-      setTimeout(() => { if (!joined && !stopped) fail(); }, 15000);
+      link.on('close', () => { if (!joined) fail('P2P-соединение сброшено'); });
+      try { await link.startAsOfferer(); } catch { fail('оффер не отправился'); return; }
+      // ретрай оффера: пока нет ответа — повторяем каждые 3 с
+      retryT = setInterval(() => { if (!opened && !stopped && lastOffer) void ch.send({ type: 'broadcast', event: 'sig', payload: { from: myId, data: lastOffer } }); }, 3000);
+      setTimeout(() => { if (!joined && !stopped) fail('нет ответа от хоста'); }, 9000);
     };
     void boot();
   });

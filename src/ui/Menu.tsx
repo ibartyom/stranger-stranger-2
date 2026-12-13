@@ -74,7 +74,7 @@ export default function Menu({ onStart, msg }: { onStart: (k: any) => void; msg:
         <h2 className="px-text">Списки БСХ</h2>
         <div className="empty px-text">супабейз {netSt.supab === null ? '—' : netSt.supab ? '✓' : '✗'} · локальный {netSt.sig === null ? '…' : netSt.sig ? '✓' : '✗'} · облако {netSt.peerjs === null ? '…' : netSt.peerjs ? '✓' : '✗'} · комнат: {rooms.length}</div>
         {rooms.length === 0 ? <div className="empty px-text">Тут пока пусто</div> : rooms.map((r) => (
-          <button key={r.id} className="room px-text" onClick={() => onStart({ kind: 'join', id: r.id, ch: r.ch })}>{r.title}<small>{r.host ? r.host + ' · ' : ''}агентов: {r.players}/2 · присоединиться</small></button>
+          <button key={r.id} className="room px-text" onClick={() => onStart({ kind: 'join', id: r.id, ch: r.ch, pid: r.pid })}>{r.title}<small>{r.host ? r.host + ' · ' : ''}агентов: {r.players}/2 · присоединиться</small></button>
         ))}
       </div>
       {keys && <Controls onClose={() => setKeys(false)} />}
