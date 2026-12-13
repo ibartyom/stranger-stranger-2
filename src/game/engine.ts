@@ -36,9 +36,16 @@ function resetSession() {
   sessionId++;
   S.map = 'lobby'; S.mode = 'map'; S.clock = 0; S.flags = {}; S.dead = {}; S.mobs = []; S.tents = []; S.busy = {}; S.bat = null; S.guest = false; S.over = false; S.ending = 0; S.trans = false;
   S.players[0] = mkPlayer(0); S.players[1] = mkPlayer(1);
-  resetLocal(); L.keys = {}; L.lastSnapAt = 0; L.lastTp = -1; hostNet?.close(); guestNet?.close(); hostNet = null; guestNet = null; grace = 0;
+  resetLocal(); L.keys = {}; L.lastSnapAt = 0; L.lastTp = -1; L.pause = false; hostNet?.close(); guestNet?.close(); hostNet = null; guestNet = null; grace = 0;
 }
 export function leaveGame() { hostNet?.close(); guestNet?.close(); hostNet = null; guestNet = null; sessionId++; L.role = 'off'; }
+export function pauseResume() { L.pause = false; }
+export function pauseSaveExit() {
+  L.pause = false;
+  if (L.role === 'host') { try { saveCP(); } catch { /* */ } }
+  leaveGame();
+  cbExit('');
+}
 
 export async function startHost(cont: boolean): Promise<void> {
   initAudio(); resetSession(); L.role = 'host'; L.me = 0; S.players[1].bot = true;
@@ -53,10 +60,10 @@ export async function startHost(cont: boolean): Promise<void> {
     onMsg: (d) => hostOnMsg(d),
   }).then((h) => { if (sid !== sessionId) { h?.close(); return; } hostNet = h; L.netMsg = h ? 'Комната «' + h.title + '» открыта' : 'Офлайн: комната не создана'; });
 }
-export async function startGuest(roomId: string, ch?: 'sig' | 'peerjs'): Promise<boolean> {
+export async function startGuest(roomId: string, ch?: 'sig' | 'peerjs' | 'supab', pid?: string): Promise<boolean> {
   initAudio(); resetSession(); L.role = 'guest'; L.me = 1; S.guest = true; S.players[0].bot = false;
   const sid = sessionId;
-  const g = await joinRoom(roomId, { onMsg: (d) => { if (sid === sessionId) guestOnMsg(d); }, onClose: () => { if (sid === sessionId) { cbExit('Напарник покинул Зону 12.'); } } }, ch);
+  const g = await joinRoom(roomId, { onMsg: (d) => { if (sid === sessionId) guestOnMsg(d); }, onClose: () => { if (sid === sessionId) { cbExit('Напарник покинул Зону 12.'); } } }, ch, pid);
   if (!g || sid !== sessionId) { L.role = 'off'; return false; }
   guestNet = g; L.fade = 1; L.fadeTo = 0; L.mapId = ''; return true;
 }
@@ -374,6 +381,8 @@ function onKey(e: KeyboardEvent) {
     return;
   }
   if (e.repeat) return;
+  if (L.pause) { if (e.code === 'Escape') L.pause = false; return; }
+  if (e.code === 'Escape') { if (S.mode === 'map' && !S.trans) L.pause = true; return; }
   if (S.mode !== 'map') return;
   if (e.code === 'KeyE') tryInteract();
   if (e.code === 'KeyC') tryRoll();
@@ -552,7 +561,7 @@ function syncUI() {
     screen: 'game', mode: S.mode, me, role: L.role, hp: S.players.map((p: any) => Math.round(p.hp)), max: S.players.map((p: any) => p.maxhp), ghost: S.players.map((p: any) => p.ghost),
     names: S.players.map((p: any) => p.name), clock: Math.floor(S.clock), hint: L.hint, dlg: dlgView(), toast: L.toast ? { s: L.toast.s, id: L.toast.id } : null, banner: L.banner ? { s: L.banner.s, id: L.banner.id } : null,
     over: S.mode === 'over', ending: S.ending, endKeep: !!S.flags.endKeep, partner: S.guest, bot: S.players[1].bot, deck: b ? (b.hands[me] || []).filter(Boolean).length : 5, inBattle: !!b, netMsg: L.netMsg,
-    map: getMap(S.map).name, loaded: L.mapId === S.map, stage: STAGE(S.flags),
+    map: getMap(S.map).name, loaded: L.mapId === S.map, stage: STAGE(S.flags), pause: !!L.pause,
   };
   const sig = JSON.stringify(snap); if (sig === lastSig) return; lastSig = sig; setUI(snap);
 }
@@ -564,6 +573,11 @@ function frame(now: number) {
   raf = requestAnimationFrame(frame);
   if (L.role === 'off' || (L.role === 'guest' && !L.lastSnapAt)) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#000'; ctx.fillRect(0, 0, VW, VH); if (L.role === 'guest') syncUI(); return; }
   try {
+    if (L.pause) {
+      if (L.m) { if (S.bat && S.mode === 'battle') drawBattle(ctx); else drawWorld(ctx); }
+      syncUI();
+      return;
+    }
     L.t += dt; tickWaits(dt);
     if (L.role === 'host') hostTick(dt); else if (L.role === 'guest') { if (S.mode === 'map' || S.mode === 'battle') { /* часы приходят в снапшотах */ } guestTick(dt); }
     if (L.mapId !== S.map && S.map) { loadLocalMap(S.map); L.camSnap = true; if (L.role === 'guest') { L.fade = 1; L.fadeTo = 0; const m = getMap(S.map); L.banner = { s: m.title, t: 3.6, id: (L.banner?.id || 0) + 1 }; } }

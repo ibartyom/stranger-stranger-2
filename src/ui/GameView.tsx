@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { initEngine, stopEngine, startHost, startGuest, dialogAdvance, dialogChoose, overChoice } from '../game/engine';
+import { initEngine, stopEngine, startHost, startGuest, dialogAdvance, dialogChoose, overChoice, pauseResume, pauseSaveExit } from '../game/engine';
+import { netLastError } from '../game/net';
 import { uiStore, setUI, L } from '../game/state';
 import { getPortrait } from '../game/portraits';
 import { sfx } from '../game/audio';
 import { Hud } from './Hud';
 
-export type StartKind = { kind: 'new' } | { kind: 'cont' } | { kind: 'join'; id: string; ch?: 'sig' | 'peerjs' };
+export type StartKind = { kind: 'new' } | { kind: 'cont' } | { kind: 'join'; id: string; ch?: 'sig' | 'peerjs' | 'supab'; pid?: string };
 
 function Portrait({ id, talking }: { id: string; talking: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -92,7 +93,7 @@ export default function GameView({ start, onExit }: { start: StartKind; onExit: 
     setUI({}); let alive = true;
     initEngine(ref.current!, (m) => { if (alive) onExit(m); });
     (async () => {
-      if (start.kind === 'join') { const ok = await startGuest(start.id, start.ch); if (!ok && alive) onExit('Не удалось подключиться: комната занята или недоступна.'); }
+      if (start.kind === 'join') { const ok = await startGuest(start.id, start.ch, start.pid); if (!ok && alive) onExit('Не удалось подключиться: ' + (netLastError() || 'комната занята или недоступна')); }
       else await startHost(start.kind === 'cont');
     })();
     return () => { alive = false; stopEngine(); setUI({}); };
@@ -107,6 +108,18 @@ export default function GameView({ start, onExit }: { start: StartKind; onExit: 
         {ready && ui.dlg && ui.mode === 'map' && <Dialog d={ui.dlg} />}
         {ready && ui.hint && !ui.dlg && <div className="hint px-text">{ui.hint}</div>}
         {ready && ui.toast && <div key={ui.toast.id} className="toast px-text">{ui.toast.s}</div>}
+        {ready && ui.pause && (
+          <div className="modal">
+            <div className="modal-box px-text" onClick={(e) => e.stopPropagation()}>
+              <h3>ПАУЗА</h3>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '.55em', alignItems: 'center', marginTop: '1em' }}>
+                <button className="menu-btn" onClick={pauseResume}>Продолжить</button>
+                <button className="menu-btn" onClick={pauseSaveExit}>{ui.role === 'host' ? 'Сохранить и выйти' : 'Выйти в меню'}</button>
+              </div>
+              <div style={{ marginTop: '1.2em', textAlign: 'center', color: '#8c8aa0' }}>[ ESC — продолжить ]</div>
+            </div>
+          </div>
+        )}
         {ready && ui.banner && ui.mode === 'map' && !ui.dlg && <div key={ui.banner.id} className="banner px-text"><small>ЗОНА 12</small>{[...ui.banner.s].map((c: string, i: number) => <span key={i} style={{ animationDelay: i * 0.04 + 's' }}>{c === ' ' ? '\u00a0' : c}</span>)}</div>}
         {ready && ui.over && (
           <div className="overlay">
