@@ -53,10 +53,10 @@ export async function startHost(cont: boolean): Promise<void> {
     onMsg: (d) => hostOnMsg(d),
   }).then((h) => { if (sid !== sessionId) { h?.close(); return; } hostNet = h; L.netMsg = h ? 'Комната «' + h.title + '» открыта' : 'Офлайн: комната не создана'; });
 }
-export async function startGuest(roomId: string): Promise<boolean> {
+export async function startGuest(roomId: string, ch?: 'sig' | 'peerjs'): Promise<boolean> {
   initAudio(); resetSession(); L.role = 'guest'; L.me = 1; S.guest = true; S.players[0].bot = false;
   const sid = sessionId;
-  const g = await joinRoom(roomId, { onMsg: (d) => { if (sid === sessionId) guestOnMsg(d); }, onClose: () => { if (sid === sessionId) { cbExit('Напарник покинул Зону 12.'); } } });
+  const g = await joinRoom(roomId, { onMsg: (d) => { if (sid === sessionId) guestOnMsg(d); }, onClose: () => { if (sid === sessionId) { cbExit('Напарник покинул Зону 12.'); } } }, ch);
   if (!g || sid !== sessionId) { L.role = 'off'; return false; }
   guestNet = g; L.fade = 1; L.fadeTo = 0; L.mapId = ''; return true;
 }

@@ -5,7 +5,7 @@ import { getPortrait } from '../game/portraits';
 import { sfx } from '../game/audio';
 import { Hud } from './Hud';
 
-export type StartKind = { kind: 'new' } | { kind: 'cont' } | { kind: 'join'; id: string };
+export type StartKind = { kind: 'new' } | { kind: 'cont' } | { kind: 'join'; id: string; ch?: 'sig' | 'peerjs' };
 
 function Portrait({ id, talking }: { id: string; talking: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -92,7 +92,7 @@ export default function GameView({ start, onExit }: { start: StartKind; onExit: 
     setUI({}); let alive = true;
     initEngine(ref.current!, (m) => { if (alive) onExit(m); });
     (async () => {
-      if (start.kind === 'join') { const ok = await startGuest(start.id); if (!ok && alive) onExit('Не удалось подключиться: комната занята или недоступна.'); }
+      if (start.kind === 'join') { const ok = await startGuest(start.id, start.ch); if (!ok && alive) onExit('Не удалось подключиться: комната занята или недоступна.'); }
       else await startHost(start.kind === 'cont');
     })();
     return () => { alive = false; stopEngine(); setUI({}); };

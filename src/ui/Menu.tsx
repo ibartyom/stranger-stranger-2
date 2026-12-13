@@ -49,8 +49,9 @@ function MenuArt() {
 
 export default function Menu({ onStart, msg }: { onStart: (k: any) => void; msg: string }) {
   const [rooms, setRooms] = useState<Room[]>([]);
+  const [netSt, setNetSt] = useState<{ sig: boolean | null; peerjs: boolean | null }>({ sig: null, peerjs: null });
   const [keys, setKeys] = useState(false);
-  useEffect(() => { const stop = scanRooms(setRooms); return stop; }, []);
+  useEffect(() => { const stop = scanRooms(setRooms, setNetSt); return stop; }, []);
   const save = hasSave();
   return (
     <div className="menu" onPointerDown={initAudio}>
@@ -66,8 +67,9 @@ export default function Menu({ onStart, msg }: { onStart: (k: any) => void; msg:
       </div>
       <div className="menu-right">
         <h2 className="px-text">Списки БСХ</h2>
+        <div className="empty px-text">сигнал: локальный {netSt.sig === null ? '…' : netSt.sig ? '✓' : '✗'} · облако {netSt.peerjs === null ? '…' : netSt.peerjs ? '✓' : '✗'} · комнат: {rooms.length}</div>
         {rooms.length === 0 ? <div className="empty px-text">Тут пока пусто</div> : rooms.map((r) => (
-          <button key={r.id} className="room px-text" onClick={() => onStart({ kind: 'join', id: r.id })}>{r.title}<small>{r.host ? r.host + ' · ' : ''}агентов: {r.players}/2 · присоединиться</small></button>
+          <button key={r.id} className="room px-text" onClick={() => onStart({ kind: 'join', id: r.id, ch: r.ch })}>{r.title}<small>{r.host ? r.host + ' · ' : ''}агентов: {r.players}/2 · присоединиться</small></button>
         ))}
       </div>
       {keys && <Controls onClose={() => setKeys(false)} />}
