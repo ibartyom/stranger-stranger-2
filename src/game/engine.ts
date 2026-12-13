@@ -342,7 +342,11 @@ function hostAct(idx: number, a: any) {
     case 'interact': hostInteract(idx, a.id); break;
     case 'cmds': for (const c of a.c) doCmd(c, idx); break;
     case 'dlgEnd': delete S.busy[a.id]; break;
-    case 'exit': { const m = getMap(S.map), ex = m.exits.find((e) => e.to === a.to && e.spawn === a.spawn); if (ex && (!ex.need || !ex.need(S.flags)) && (!ex.when || ex.when(S.flags))) hostExit(a.to, a.spawn); break; }
+    case 'exit': {
+      // Не переносим партнёра, пока кто-то (хост или гость) в диалоге — иначе диалог повиснет на старой карте.
+      if (Object.keys(S.busy).length) break;
+      const m = getMap(S.map), ex = m.exits.find((e) => e.to === a.to && e.spawn === a.spawn); if (ex && (!ex.need || !ex.need(S.flags)) && (!ex.when || ex.when(S.flags))) hostExit(a.to, a.spawn); break;
+    }
     case 'chop': hostChop(idx, a.id); break;
     case 'card': battleAct(idx, a); break;
   }
@@ -531,13 +535,13 @@ function hostTick(dt: number) {
   if (S.mode === 'map' || S.mode === 'battle') S.clock += dt;
   if (S.mode === 'map' && !S.trans) { hostUpdateMobs(dt); hostUpdateTents(dt); }
   else if (S.mode === 'battle') hostBattleTick(dt);
-  // тики по сетке
+  // тики по сетке (30 раз/с — плавно, без лишних ререндеров React)
   snapT -= dt;
-  if (S.guest && snapT <= 0) { snapT = 1 / 18; hostSend(buildSnap()); } else if (!S.guest) L.outbox.length = 0;
+  if (S.guest && snapT <= 0) { snapT = 1 / 30; hostSend(buildSnap()); } else if (!S.guest) L.outbox.length = 0;
 }
 function guestTick(dt: number) {
   inT -= dt;
-  if (inT <= 0) { inT = 1 / 18; const p = S.players[L.me]; guestSend({ t: 'in', p: { x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10, dir: p.dir, moving: p.moving, roll: p.roll, rx: p.rx } }); }
+  if (inT <= 0) { inT = 1 / 30; const p = S.players[L.me]; guestSend({ t: 'in', p: { x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10, dir: p.dir, moving: p.moving, roll: p.roll, rx: p.rx } }); }
 }
 
 // ====================== UI ======================
